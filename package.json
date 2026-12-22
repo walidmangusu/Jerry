@@ -1,0 +1,17 @@
+{
+  "name": "jerry-contract-interactor",
+  "version": "3.0.0",
+  "description": "Jerry Bot — Full Contract Interactor with inline dashboard",
+  "main": "index.js",
+  "type": "module",
+  "scripts": {
+    "start": "node index.js",
+    "dev":   "node --watch index.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk":    "^0.37.0",
+    "dotenv":               "^16.4.5",
+    "ethers":               "^6.11.0",
+    "node-telegram-bot-api":"^0.66.0"
+  }
+}
