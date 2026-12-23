@@ -10,45 +10,53 @@
 
 import fs from "fs";
 
-// ── Explorer API config ────────────────────────────────────────────────────
+// ── Explorer API config (Etherscan API V2 + Zora Blockscout) ───────────────
+const ETHERSCAN_V2_API = "https://api.etherscan.io/v2/api";
+const etherscanKey = () => process.env.ETHERSCAN_API_KEY || "YourApiKeyToken";
+
 const CHAINS = {
   eth: {
     name:     "Ethereum",
     symbol:   "ETH",
-    api:      "https://api.etherscan.io/api",
-    key:      () => process.env.ETHERSCAN_API_KEY  || "YourApiKeyToken",
+    api:      ETHERSCAN_V2_API,
+    chainId:  "1",
+    key:      etherscanKey,
     explorer: "https://etherscan.io",
     color:    "⟠",
   },
   bsc: {
     name:     "BNB Chain",
     symbol:   "BNB",
-    api:      "https://api.bscscan.com/api",
-    key:      () => process.env.BSCSCAN_API_KEY    || "YourApiKeyToken",
+    api:      ETHERSCAN_V2_API,
+    chainId:  "56",
+    key:      () => process.env.BSCSCAN_API_KEY || etherscanKey(),
     explorer: "https://bscscan.com",
     color:    "🟡",
   },
   polygon: {
     name:     "Polygon",
     symbol:   "MATIC",
-    api:      "https://api.polygonscan.com/api",
-    key:      () => process.env.POLYGONSCAN_API_KEY || "YourApiKeyToken",
+    api:      ETHERSCAN_V2_API,
+    chainId:  "137",
+    key:      () => process.env.POLYGONSCAN_API_KEY || etherscanKey(),
     explorer: "https://polygonscan.com",
     color:    "🟣",
   },
   base: {
     name:     "Base",
     symbol:   "ETH",
-    api:      "https://api.basescan.org/api",
-    key:      () => process.env.BASESCAN_API_KEY   || "YourApiKeyToken",
+    api:      ETHERSCAN_V2_API,
+    chainId:  "8453",
+    key:      () => process.env.BASESCAN_API_KEY || etherscanKey(),
     explorer: "https://basescan.org",
     color:    "🔵",
   },
   arbitrum: {
     name:     "Arbitrum",
     symbol:   "ETH",
-    api:      "https://api.arbiscan.io/api",
-    key:      () => process.env.ARBISCAN_API_KEY   || "YourApiKeyToken",
+    api:      ETHERSCAN_V2_API,
+    chainId:  "42161",
+    key:      () => process.env.ARBISCAN_API_KEY || etherscanKey(),
     explorer: "https://arbiscan.io",
     color:    "🔷",
   },
@@ -56,6 +64,7 @@ const CHAINS = {
     name:     "Zora",
     symbol:   "ETH",
     api:      "https://explorer.zora.energy/api",
+    chainId:  null,
     key:      () => "zora",
     explorer: "https://explorer.zora.energy",
     color:    "⭕",
@@ -86,26 +95,40 @@ const activeTrackers = new Map();
 let   pollingTimer   = null;
 const POLL_MS        = 30_000; // 30 seconds
 
+// ── Build explorer request URL (adds chainid for Etherscan V2) ────────────
+function buildExplorerUrl(cfg, params) {
+  const url = new URL(cfg.api);
+  if (cfg.chainId) url.searchParams.set("chainid", cfg.chainId);
+  for (const [k, v] of Object.entries(params)) {
+    url.searchParams.set(k, String(v));
+  }
+  url.searchParams.set("apikey", cfg.key());
+  return url.toString();
+}
+
 // ── Fetch latest tx from explorer API ─────────────────────────────────────
 async function fetchLatestTx(address, chain) {
   const cfg = CHAINS[chain];
   if (!cfg) return null;
 
-  const url = new URL(cfg.api);
-  url.searchParams.set("module",    "account");
-  url.searchParams.set("action",    "txlist");
-  url.searchParams.set("address",   address);
-  url.searchParams.set("startblock","0");
-  url.searchParams.set("endblock",  "99999999");
-  url.searchParams.set("page",      "1");
-  url.searchParams.set("offset",    "1");
-  url.searchParams.set("sort",      "desc");
-  url.searchParams.set("apikey",    cfg.key());
+  const url = buildExplorerUrl(cfg, {
+    module: "account",
+    action: "txlist",
+    address,
+    startblock: "0",
+    endblock: "99999999",
+    page: "1",
+    offset: "1",
+    sort: "desc",
+  });
 
   try {
-    const res  = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+    const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     if (data.status === "1" && data.result?.length > 0) return data.result[0];
+    if (data.status === "0" && typeof data.result === "string" && data.message !== "No transactions found") {
+      console.warn(`[Tracker] API [${chain}]:`, data.result);
+    }
   } catch (err) {
     console.error(`[Tracker] Fetch error [${chain}]:`, err.message);
   }
@@ -117,21 +140,24 @@ export async function fetchRecentTxns(address, chain = "eth", limit = 5) {
   const cfg = CHAINS[chain];
   if (!cfg) return null;
 
-  const url = new URL(cfg.api);
-  url.searchParams.set("module",    "account");
-  url.searchParams.set("action",    "txlist");
-  url.searchParams.set("address",   address);
-  url.searchParams.set("startblock","0");
-  url.searchParams.set("endblock",  "99999999");
-  url.searchParams.set("page",      "1");
-  url.searchParams.set("offset",    String(limit));
-  url.searchParams.set("sort",      "desc");
-  url.searchParams.set("apikey",    cfg.key());
+  const url = buildExplorerUrl(cfg, {
+    module: "account",
+    action: "txlist",
+    address,
+    startblock: "0",
+    endblock: "99999999",
+    page: "1",
+    offset: limit,
+    sort: "desc",
+  });
 
   try {
-    const res  = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+    const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     if (data.status === "1") return data.result || [];
+    if (data.status === "0" && typeof data.result === "string" && data.message !== "No transactions found") {
+      console.warn(`[Tracker] fetchRecentTxns [${chain}]:`, data.result);
+    }
     return [];
   } catch (err) {
     console.error("[Tracker] fetchRecentTxns error:", err.message);
@@ -144,20 +170,25 @@ export async function fetchBalance(address, chain = "eth") {
   const cfg = CHAINS[chain];
   if (!cfg) return null;
 
-  const url = new URL(cfg.api);
-  url.searchParams.set("module",  "account");
-  url.searchParams.set("action",  "balance");
-  url.searchParams.set("address", address);
-  url.searchParams.set("tag",     "latest");
-  url.searchParams.set("apikey",  cfg.key());
+  const url = buildExplorerUrl(cfg, {
+    module: "account",
+    action: "balance",
+    address,
+    tag: "latest",
+  });
 
   try {
-    const res  = await fetch(url.toString(), { signal: AbortSignal.timeout(8000) });
+    const res  = await fetch(url, { signal: AbortSignal.timeout(8000) });
     const data = await res.json();
     if (data.status === "1") {
       return (parseFloat(data.result) / 1e18).toFixed(6);
     }
-  } catch {}
+    if (data.status === "0" && typeof data.result === "string") {
+      console.warn(`[Tracker] fetchBalance [${chain}]:`, data.result);
+    }
+  } catch (err) {
+    console.error(`[Tracker] fetchBalance error [${chain}]:`, err.message);
+  }
   return null;
 }
 
