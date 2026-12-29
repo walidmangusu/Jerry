@@ -9,6 +9,7 @@
 import { ethers } from "ethers";
 import crypto     from "crypto";
 import fs         from "fs";
+import { vaultPin } from "./ops/vault.js";
 
 const FILE = "./data/wallet-groups.json";
 if (!fs.existsSync("./data")) fs.mkdirSync("./data", { recursive: true });
@@ -62,7 +63,7 @@ function getUserGroups(userId) {
 /**
  * Generate N new wallets and add to group
  */
-export function generateWallets(userId, groupName = "main", count = 1, pin = "jerry") {
+export function generateWallets(userId, groupName = "main", count = 1, pin = vaultPin(userId)) {
   const store  = load();
   if (!store[userId]) store[userId] = {};
   if (!store[userId][groupName]) store[userId][groupName] = [];
@@ -98,7 +99,7 @@ export function getGroupNames(userId) {
 /**
  * Get signer for wallet at index in group
  */
-export function getWalletSigner(userId, groupName = "main", index = 0, pin = "jerry", provider) {
+export function getWalletSigner(userId, groupName = "main", index = 0, pin = vaultPin(userId), provider) {
   const group = getWalletGroup(userId, groupName);
   if (!group[index]) throw new Error(`Wallet #${index + 1} not found in group "${groupName}"`);
   const privateKey = decrypt(group[index].encrypted, pin);
@@ -108,7 +109,7 @@ export function getWalletSigner(userId, groupName = "main", index = 0, pin = "je
 /**
  * Get multiple signers (for spam)
  */
-export function getMultipleSigners(userId, groupName = "main", count = 1, pin = "jerry", provider) {
+export function getMultipleSigners(userId, groupName = "main", count = 1, pin = vaultPin(userId), provider) {
   const group = getWalletGroup(userId, groupName);
   const actual = Math.min(count, group.length);
   return Array.from({ length: actual }, (_, i) => getWalletSigner(userId, groupName, i, pin, provider));
@@ -136,7 +137,7 @@ export function deleteWalletAt(userId, groupName = "main", index) {
 /**
  * Import private key into group
  */
-export function importWallet(userId, privateKey, groupName = "main", pin = "jerry") {
+export function importWallet(userId, privateKey, groupName = "main", pin = vaultPin(userId)) {
   const w     = new ethers.Wallet(privateKey);
   const store = load();
   if (!store[userId]) store[userId] = {};
@@ -153,7 +154,7 @@ export function importWallet(userId, privateKey, groupName = "main", pin = "jerr
 /**
  * Export wallets as plain text (for download — admin use)
  */
-export function exportGroupText(userId, groupName = "main", pin = "jerry") {
+export function exportGroupText(userId, groupName = "main", pin = vaultPin(userId)) {
   const group = getWalletGroup(userId, groupName);
   return group.map((w, i) => {
     try {

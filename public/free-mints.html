@@ -1,0 +1,513 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Jerry — OpenSea Free Mints</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    :root {
+      --bg: var(--tg-theme-bg-color, #0b1120);
+      --card: var(--tg-theme-secondary-bg-color, #131c31);
+      --text: var(--tg-theme-text-color, #f1f5f9);
+      --muted: var(--tg-theme-hint-color, #94a3b8);
+      --accent: var(--tg-theme-button-color, #2081e2);
+      --accent-text: var(--tg-theme-button-text-color, #ffffff);
+      --border: rgba(148, 163, 184, 0.16);
+      --live: #10b981;
+      --upcoming: #f59e0b;
+      --chip-bg: rgba(148, 163, 184, 0.12);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 14px 14px 28px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap { max-width: 560px; margin: 0 auto; }
+
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 12px;
+      background: linear-gradient(135deg, #2081e2, #0ea5e9);
+      display: grid; place-items: center; flex: 0 0 auto;
+      box-shadow: 0 4px 14px rgba(32, 129, 226, 0.35);
+    }
+    h1 { font-size: 18px; line-height: 1.2; margin: 0; letter-spacing: -0.01em; }
+    .subtitle { font-size: 12px; color: var(--muted); margin: 2px 0 0; }
+    .refresh-btn {
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      border-radius: 10px;
+      padding: 8px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      display: inline-flex; align-items: center; gap: 6px;
+      cursor: pointer; flex: 0 0 auto;
+    }
+    .refresh-btn:active { transform: scale(0.97); }
+    .refresh-btn.loading svg { animation: spin 0.9s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Status banner */
+    .meta-bar {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 10px 12px;
+      margin-bottom: 12px;
+      font-size: 11.5px;
+      color: var(--muted);
+      line-height: 1.45;
+    }
+    .meta-top {
+      display: flex; align-items: center; justify-content: space-between;
+      gap: 8px; margin-bottom: 3px; color: var(--text); font-weight: 600; font-size: 12px;
+    }
+    .source-pill {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      background: rgba(16, 185, 129, 0.14); color: #34d399;
+    }
+    .source-pill.snapshot {
+      background: rgba(245, 158, 11, 0.14); color: #fbbf24;
+    }
+
+    /* Quick stats + search */
+    .search {
+      width: 100%;
+      padding: 10px 12px;
+      border-radius: 11px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      font-size: 13.5px;
+      margin-bottom: 10px;
+      outline: none;
+    }
+    .search:focus { border-color: var(--accent); }
+
+    /* Tabs */
+    .tabs {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 6px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      padding: 4px;
+      border-radius: 12px;
+      margin-bottom: 10px;
+    }
+    .tab {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 8px 6px;
+      border-radius: 9px;
+      font-size: 12.5px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .tab.active {
+      background: var(--accent);
+      color: var(--accent-text);
+    }
+
+    /* Chain chips */
+    .chips {
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      padding-bottom: 4px;
+      margin-bottom: 12px;
+      scrollbar-width: none;
+    }
+    .chips::-webkit-scrollbar { display: none; }
+    .chip {
+      border: 1px solid var(--border);
+      background: var(--chip-bg);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+    }
+    .chip.active {
+      background: var(--text);
+      color: var(--bg);
+      border-color: transparent;
+    }
+
+    /* Cards */
+    .list { display: grid; gap: 11px; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 13px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+    .card-top {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-title-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .thumb {
+      width: 42px; height: 42px; border-radius: 11px;
+      object-fit: cover; flex: 0 0 auto;
+      background: linear-gradient(135deg, rgba(32,129,226,0.28), rgba(16,185,129,0.25));
+      display: grid; place-items: center; font-weight: 800; font-size: 15px; color: var(--text);
+      border: 1px solid var(--border);
+    }
+    .name {
+      font-size: 15px; font-weight: 700; margin: 0; line-height: 1.25;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .chain-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+    .badge {
+      display: inline-flex; align-items: center; gap: 5px;
+      padding: 3px 9px; border-radius: 999px;
+      font-size: 10.5px; font-weight: 700; letter-spacing: 0.03em;
+      text-transform: uppercase; flex: 0 0 auto;
+    }
+    .badge.live { background: rgba(16, 185, 129, 0.16); color: #34d399; }
+    .badge.upcoming { background: rgba(245, 158, 11, 0.16); color: #fbbf24; }
+    .dot {
+      width: 6px; height: 6px; border-radius: 50%; background: currentColor;
+    }
+    .badge.live .dot { animation: pulse 1.5s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: 0.35; } }
+
+    .desc { font-size: 12.5px; color: var(--muted); line-height: 1.45; margin: 0; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .stat {
+      background: rgba(148, 163, 184, 0.08);
+      border-radius: 9px;
+      padding: 6px 8px;
+      min-width: 0;
+    }
+    .stat-k { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .stat-v {
+      font-size: 12px; font-weight: 600; color: var(--text); margin-top: 1px;
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .stat-v.free { color: #34d399; }
+
+    .card-actions { display: flex; gap: 8px; align-items: center; }
+    .btn-primary {
+      flex: 1;
+      border: none;
+      background: var(--accent);
+      color: var(--accent-text);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 700;
+      cursor: pointer;
+      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      text-decoration: none;
+    }
+    .btn-primary:active { transform: scale(0.98); opacity: 0.92; }
+
+    .empty {
+      text-align: center;
+      padding: 28px 16px;
+      color: var(--muted);
+      background: var(--card);
+      border: 1px dashed var(--border);
+      border-radius: 14px;
+      font-size: 13px;
+    }
+
+    /* Quick links footer */
+    .quick-links {
+      margin-top: 16px;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .qlink {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 11px;
+      padding: 10px 8px;
+      font-size: 11.5px;
+      font-weight: 600;
+      text-align: center;
+      cursor: pointer;
+    }
+    .qlink:active { transform: scale(0.97); }
+    .disclaimer {
+      margin-top: 12px;
+      text-align: center;
+      font-size: 11px;
+      color: var(--muted);
+      line-height: 1.4;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <div class="brand">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 2L4.5 14.5h15L12 2z" fill="white" fill-opacity="0.92"/>
+            <path d="M3 16.5c1.8 2.6 5.1 4.5 9 4.5s7.2-1.9 9-4.5H3z" fill="white"/>
+          </svg>
+        </div>
+        <div>
+          <h1>OpenSea Free Mints</h1>
+          <p class="subtitle">Live &amp; upcoming drops · Jerry Hub</p>
+        </div>
+      </div>
+      <button id="refreshBtn" class="refresh-btn" onclick="loadMints(true)">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/><polyline points="21 3 21 9 15 9"/>
+        </svg>
+        Refresh
+      </button>
+    </div>
+
+    <div class="meta-bar">
+      <div class="meta-top">
+        <span id="sourcePill" class="source-pill snapshot">Loading…</span>
+        <span id="updatedAt" style="color:var(--muted);font-weight:500;font-size:11px;"></span>
+      </div>
+      <div id="metaNote">Checking live &amp; upcoming OpenSea free-mint opportunities…</div>
+    </div>
+
+    <input id="searchInput" class="search" type="search" placeholder="Search collection, chain, or stage…" oninput="render()" />
+
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="all" onclick="setTab('all')">All (<span id="cntAll">0</span>)</button>
+      <button class="tab" data-tab="live" onclick="setTab('live')">Live (<span id="cntLive">0</span>)</button>
+      <button class="tab" data-tab="upcoming" onclick="setTab('upcoming')">Upcoming (<span id="cntUp">0</span>)</button>
+    </div>
+
+    <div id="chainChips" class="chips"></div>
+    <div id="mintList" class="list"></div>
+
+    <div class="quick-links">
+      <button class="qlink" onclick="openExternal('https://opensea.io/drops')">OpenSea Drops ↗</button>
+      <button class="qlink" onclick="openExternal('https://magiceden.io/')">Magic Eden ↗</button>
+      <button class="qlink" onclick="openExternal('https://etherscan.io/')">Etherscan ↗</button>
+    </div>
+
+    <p class="disclaimer">
+      Always verify contract address, allowlist eligibility, and gas fees directly on OpenSea before signing any transaction.
+    </p>
+  </div>
+
+  <script>
+    const API_BASE = location.hostname.endsWith(".github.io")
+      ? "https://jerry-bot-production-5ca05e4c.up.railway.app"
+      : "";
+
+    const EMBEDDED_FALLBACK = {
+      source: "snapshot",
+      sourceLabel: "Verified OpenSea Snapshot (Dec 28, 2026)",
+      updatedAt: "2026-12-28T23:55:00Z",
+      note: "Showing verified OpenSea free-mint listings. Tap Refresh to pull live updates.",
+      items: [
+        { id: "inkysouls", name: "Inky Souls", chain: "ethereum", chainLabel: "Ethereum", status: "live", priceLabel: "FREE (gas only)", stageLabel: "GTD / Public", limitPerWallet: "1 per wallet", supply: "See OpenSea", mintWindow: "Minting now (listed Dec 28, 2026)", description: "Free GTD & allowlist mint stages live on OpenSea; paid public stage follows at 0.0025 ETH.", openseaUrl: "https://opensea.io/collection/inkysouls/overview" },
+        { id: "kageink", name: "Kage", chain: "ink", chainLabel: "Ink", status: "live", priceLabel: "FREE (AL) · 0.0013 ETH Pub", stageLabel: "NFT Collab Allowlist", limitPerWallet: "1 per wallet", supply: "See OpenSea", mintWindow: "Minting now (listed Dec 28, 2026)", description: "Ink-chain collection with a free collab allowlist stage (1/wallet); X collabs 0.0007 ETH, public 0.0013 ETH.", openseaUrl: "https://opensea.io/collection/kageink/overview" },
+        { id: "santaboonft", name: "SantaBoo", chain: "robinhood", chainLabel: "Robinhood Chain", status: "live", priceLabel: "FREE (gas only)", stageLabel: "GTD / Public Sale", limitPerWallet: "2 GTD · 1 Public", supply: "2,500", mintWindow: "Started Dec 25, 2026", description: "2,500 holiday gift box NFTs revealing Bronze–Diamond rarity bells tied to $BOO eligibility.", openseaUrl: "https://opensea.io/collection/santaboonft/overview" },
+        { id: "non-quantum", name: "Non-Quantum", chain: "ink", chainLabel: "Ink", status: "live", priceLabel: "FREE (gas only)", stageLabel: "WL & Public Free", limitPerWallet: "1 per wallet", supply: "Open / Check cap", mintWindow: "Live since Dec 22, 2026", description: "Ink NFT holder stage, whitelist stage, and free public sale stage (1 per wallet).", openseaUrl: "https://opensea.io/collection/non-quantum/overview" },
+        { id: "blockbound-misfits", name: "Blockbound Misfits", chain: "ethereum", chainLabel: "Ethereum", status: "live", priceLabel: "FREE (I & II)", stageLabel: "Free Mint I / II", limitPerWallet: "1 per wallet", supply: "1,000 free slots", mintWindow: "Check remaining free stages", description: "Free Mint I (up to 500 minted) and Free Mint II (up to 1,000 minted); paid public < 0.0001 ETH.", openseaUrl: "https://opensea.io/collection/blockbound-misfits/overview" },
+        { id: "inkgoons-nft", name: "InkGoons", chain: "ink", chainLabel: "Ink", status: "upcoming", priceLabel: "FREE (gas only)", stageLabel: "GTD · FCFS · Public", limitPerWallet: "1 per wallet", supply: "2,222", mintWindow: "Minting soon — Dec 29, 2026", description: "Full free mint across GTD, FCFS, and Public stages on Ink Chain (limit 1 per wallet).", openseaUrl: "https://opensea.io/collection/inkgoons-nft/overview" },
+        { id: "itiagenesis", name: "ITIA Genesis", chain: "ethereum", chainLabel: "Ethereum", status: "upcoming", priceLabel: "FREE (gas only)", stageLabel: "GTD · FCFS Allowlist", limitPerWallet: "1 per wallet", supply: "See OpenSea", mintWindow: "Minting soon (listed Dec 28, 2026)", description: "Upcoming Genesis drop with free GTD and FCFS allowlist stages on OpenSea.", openseaUrl: "https://opensea.io/collection/itiagenesis/overview" },
+        { id: "beadpunks-forever", name: "BeadPunks Forever", chain: "ethereum", chainLabel: "Ethereum", status: "upcoming", priceLabel: "FREE (Allowlist)", stageLabel: "OG · GTD Allowlist", limitPerWallet: "1 per wallet", supply: "See OpenSea", mintWindow: "Minting soon (listed Dec 28, 2026)", description: "Upcoming OpenSea drop featuring free OG & GTD allowlist mint stages (1 per wallet).", openseaUrl: "https://opensea.io/collection/beadpunks-forever/overview" },
+        { id: "blockbond", name: "BLOCKBOND", chain: "ethereum", chainLabel: "Ethereum", status: "upcoming", priceLabel: "FREE (WL) · 0.0005 ETH Pub", stageLabel: "Whitelist / Public", limitPerWallet: "1 per wallet", supply: "10,000", mintWindow: "WL Jan 1, 2027 16:00 UTC · Pub Jan 2–10", description: "100% onchain generative bond artwork drawn at mint; 12 monthly coupons mature the border over 1 year.", openseaUrl: "https://opensea.io/collection/blockbond/overview" },
+        { id: "leadloop-633210154", name: "LeadLoop", chain: "ink", chainLabel: "Ink", status: "upcoming", priceLabel: "FREE (gas only)", stageLabel: "Scheduled Free Drop", limitPerWallet: "See OpenSea", supply: "2,000", mintWindow: "Scheduled drop on Ink Chain", description: "2,000 astral jelly frogs launching via a scheduled free mint drop on Ink Chain.", openseaUrl: "https://opensea.io/collection/leadloop-633210154/overview" }
+      ]
+    };
+
+    const tg = window.Telegram && window.Telegram.WebApp ? window.Telegram.WebApp : null;
+    if (tg) {
+      tg.ready();
+      tg.expand();
+      const applyTheme = () => {
+        const p = tg.themeParams || {};
+        if (p.bg_color) document.documentElement.style.setProperty("--bg", p.bg_color);
+        if (p.secondary_bg_color) document.documentElement.style.setProperty("--card", p.secondary_bg_color);
+        if (p.text_color) document.documentElement.style.setProperty("--text", p.text_color);
+        if (p.hint_color) document.documentElement.style.setProperty("--muted", p.hint_color);
+        if (p.button_color) document.documentElement.style.setProperty("--accent", p.button_color);
+        if (p.button_text_color) document.documentElement.style.setProperty("--accent-text", p.button_text_color);
+      };
+      applyTheme();
+      tg.onEvent("themeChanged", applyTheme);
+    }
+
+    let state = { data: EMBEDDED_FALLBACK, tab: "all", chain: "all" };
+
+    function openExternal(url) {
+      if (tg && tg.openLink) tg.openLink(url, { try_instant_view: false });
+      else window.open(url, "_blank", "noopener,noreferrer");
+    }
+
+    function esc(s) {
+      return String(s || "").replace(/[&<>"']/g, c => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
+
+    function setTab(tab) {
+      state.tab = tab;
+      document.querySelectorAll(".tab").forEach(el => {
+        el.classList.toggle("active", el.dataset.tab === tab);
+      });
+      render();
+    }
+
+    function setChain(chain) {
+      state.chain = chain;
+      render();
+    }
+
+    function renderMeta() {
+      const d = state.data;
+      const pill = document.getElementById("sourcePill");
+      pill.textContent = d.sourceLabel || (d.source === "opensea-live" ? "Live · OpenSea" : "Snapshot");
+      pill.className = "source-pill" + (d.source === "opensea-live" ? "" : " snapshot");
+      const dt = d.updatedAt ? new Date(d.updatedAt) : null;
+      document.getElementById("updatedAt").textContent =
+        dt && !isNaN(dt) ? "Updated " + dt.toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "";
+      document.getElementById("metaNote").textContent = d.note || "";
+    }
+
+    function renderChips() {
+      const items = state.data.items || [];
+      const chains = [...new Set(items.map(i => i.chain))].sort();
+      const labelMap = {};
+      items.forEach(i => { labelMap[i.chain] = i.chainLabel || i.chain; });
+      const wrap = document.getElementById("chainChips");
+      wrap.innerHTML = [`all`, ...chains].map(c => {
+        const label = c === "all" ? "All chains" : esc(labelMap[c]);
+        const cls = "chip" + (state.chain === c ? " active" : "");
+        return `<button class="${cls}" onclick="setChain('${esc(c)}')">${label}</button>`;
+      }).join("");
+    }
+
+    function render() {
+      const all = state.data.items || [];
+      const liveCnt = all.filter(i => i.status === "live").length;
+      const upCnt = all.filter(i => i.status === "upcoming").length;
+      document.getElementById("cntAll").textContent = all.length;
+      document.getElementById("cntLive").textContent = liveCnt;
+      document.getElementById("cntUp").textContent = upCnt;
+
+      renderMeta();
+      renderChips();
+
+      const q = (document.getElementById("searchInput").value || "").trim().toLowerCase();
+      const filtered = all.filter(i => {
+        if (state.tab !== "all" && i.status !== state.tab) return false;
+        if (state.chain !== "all" && i.chain !== state.chain) return false;
+        if (!q) return true;
+        return [i.name, i.chainLabel, i.stageLabel, i.description, i.mintWindow]
+          .some(v => String(v || "").toLowerCase().includes(q));
+      });
+
+      const list = document.getElementById("mintList");
+      if (!filtered.length) {
+        list.innerHTML = `<div class="empty">No free mints match your filter.<br/>Try another tab or tap <b>OpenSea Drops ↗</b> below.</div>`;
+        return;
+      }
+
+      list.innerHTML = filtered.map(m => {
+        const initial = esc((m.name || "?").trim().charAt(0).toUpperCase());
+        const thumb = m.imageUrl
+          ? `<img class="thumb" src="${esc(m.imageUrl)}" alt="" loading="lazy" onerror="this.outerHTML='<div class=thumb>${initial}</div>'" />`
+          : `<div class="thumb">${initial}</div>`;
+        const badgeCls = m.status === "live" ? "live" : "upcoming";
+        const badgeText = m.status === "live" ? "Live" : "Upcoming";
+        return `
+          <article class="card">
+            <div class="card-top">
+              <div class="card-title-wrap">
+                ${thumb}
+                <div style="min-width:0">
+                  <h2 class="name">${esc(m.name)}</h2>
+                  <div class="chain-sub">${esc(m.chainLabel)} · ${esc(m.mintWindow)}</div>
+                </div>
+              </div>
+              <span class="badge ${badgeCls}"><span class="dot"></span>${badgeText}</span>
+            </div>
+            <p class="desc">${esc(m.description)}</p>
+            <div class="stats">
+              <div class="stat">
+                <div class="stat-k">Price</div>
+                <div class="stat-v free">${esc(m.priceLabel)}</div>
+              </div>
+              <div class="stat">
+                <div class="stat-k">Stage</div>
+                <div class="stat-v">${esc(m.stageLabel)}</div>
+              </div>
+              <div class="stat">
+                <div class="stat-k">Wallet Limit</div>
+                <div class="stat-v">${esc(m.limitPerWallet)}</div>
+              </div>
+              <div class="stat">
+                <div class="stat-k">Supply</div>
+                <div class="stat-v">${esc(m.supply)}</div>
+              </div>
+            </div>
+            <div class="card-actions">
+              <button class="btn-primary" onclick="openExternal('${esc(m.openseaUrl)}')">
+                View / Mint on OpenSea ↗
+              </button>
+            </div>
+          </article>
+        `;
+      }).join("");
+    }
+
+    async function loadMints(force = false) {
+      const btn = document.getElementById("refreshBtn");
+      btn.classList.add("loading");
+      try {
+        const url = `${API_BASE}/api/free-mints${force ? "?refresh=1" : ""}`;
+        const r = await fetch(url, { headers: { accept: "application/json" } });
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const j = await r.json();
+        if (j && Array.isArray(j.items) && j.items.length) {
+          state.data = j;
+        }
+      } catch (e) {
+        // Keep embedded snapshot silently on network/offline error
+      } finally {
+        btn.classList.remove("loading");
+        render();
+      }
+    }
+
+    render();
+    loadMints(false);
+  </script>
+</body>
+</html>

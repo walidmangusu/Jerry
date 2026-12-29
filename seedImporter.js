@@ -14,6 +14,7 @@
 // ──────────────────────────────────────────────────────────────────────────
 
 import { ethers } from "ethers";
+import { vaultPin } from "./ops/vault.js";
 import crypto     from "crypto";
 import fs         from "fs";
 
@@ -88,7 +89,7 @@ export function deriveMultipleFromMnemonic(phrase, count = 5) {
 
 // ── Save imported wallet ───────────────────────────────────────────────────
 
-export function saveImportedWallet(userId, privateKey, source, pin, label = null) {
+export function saveImportedWallet(userId, privateKey, source, pin = vaultPin(userId), label = null) {
   const wallet  = new ethers.Wallet(privateKey);
   const store   = load();
 
@@ -112,7 +113,7 @@ export function saveImportedWallet(userId, privateKey, source, pin, label = null
 
 // ── Save all accounts from mnemonic ────────────────────────────────────────
 
-export function saveMnemonicWallets(userId, phrase, accountCount = 3, pin) {
+export function saveMnemonicWallets(userId, phrase, accountCount = 3, pin = vaultPin(userId)) {
   const accounts = deriveMultipleFromMnemonic(phrase, accountCount);
   const saved    = [];
 
@@ -130,7 +131,7 @@ export function getImportedWallets(userId) {
   return load()[userId] || [];
 }
 
-export function getImportedWalletSigner(userId, index = 0, pin, provider) {
+export function getImportedWalletSigner(userId, index = 0, pin = vaultPin(userId), provider) {
   const wallets = getImportedWallets(userId);
   if (!wallets[index]) throw new Error(`Wallet #${index + 1} not found.`);
   const privateKey = decrypt(wallets[index].encrypted, pin);

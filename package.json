@@ -1,17 +1,22 @@
 {
-  "name": "jerry-contract-interactor",
-  "version": "3.0.0",
-  "description": "Jerry Bot — Full Contract Interactor with inline dashboard",
-  "main": "index.js",
+  "name": "jerry-bot",
+  "version": "4.0.0",
+  "description": "Jerry Bot — Telegram Web3 contract interactor (production-hardened)",
   "type": "module",
+  "main": "index.js",
+  "engines": { "node": ">=20" },
   "scripts": {
     "start": "node index.js",
-    "dev":   "node --watch index.js"
+    "dev": "node --watch index.js",
+    "lint": "node scripts/syntax-check.js",
+    "test": "node --test tests/*.test.js",
+    "smoke": "node scripts/smoke.js",
+    "backup": "node ops/backup.js",
+    "check": "npm run lint && npm test"
   },
   "dependencies": {
-    "@anthropic-ai/sdk":    "^0.37.0",
-    "dotenv":               "^16.4.5",
-    "ethers":               "^6.11.0",
-    "node-telegram-bot-api":"^0.66.0"
+    "dotenv": "^16.4.5",
+    "ethers": "^6.11.0",
+    "node-telegram-bot-api": "^0.66.0"
   }
 }

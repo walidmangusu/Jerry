@@ -1,0 +1,18 @@
+# docker compose --profile staging up -d   |   docker compose --profile production up -d
+services:
+  jerry-staging:
+    profiles: ["staging"]
+    build: .
+    env_file: .env.staging
+    ports: ["8081:8080"]
+    volumes: ["staging-data:/app/data"]
+    restart: unless-stopped
+  jerry-production:
+    profiles: ["production"]
+    build: .
+    image: jerry-bot:${TAG:-latest}      # keep old tags → rollback = TAG=<old> docker compose up -d
+    env_file: .env
+    ports: ["8080:8080"]
+    volumes: ["prod-data:/app/data", "./backups:/app/backups"]
+    restart: unless-stopped
+volumes: { staging-data: {}, prod-data: {} }

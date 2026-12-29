@@ -16,6 +16,22 @@
 // ──────────────────────────────────────────────────────────────────────────
 
 import TelegramBot from "node-telegram-bot-api";
+import { parseEther } from "ethers";
+import { vaultPin, vaultSecret } from "./ops/vault.js";
+import { log, trackError, installGlobalHandlers, setAdminNotifier } from "./ops/logger.js";
+import { startHealthServer, recordUpdate, recordError } from "./ops/health.js";
+import { scheduleBackups } from "./ops/backup.js";
+import { rateLimited, checkSpend, recordSpend } from "./ops/limits.js";
+import { track as trackEvent, summary as analyticsSummary } from "./ops/analytics.js";
+import { askAI } from "./ops/aiGuard.js";
+import { PRIVACY_TEXT, TERMS_TEXT, eraseUser, describeUserData } from "./ops/legal.js";
+import {
+  hasAccess, accessInfo, startTrial, redeemCode, verifyPayment,
+  generateCode, formatPlans, PLANS, isAdmin as isAdminAC,
+} from "./accessControl.js";
+import { getMultipleSigners } from "./walletGroup.js";
+import { helpText, registerCommandMenu, isFirstVisit } from "./commands.js";
+import { getFreeMints, formatFreeMintsText, extractMintUrl, analyzeMintUrl } from "./ops/freeMints.js";
 
 import { getConfig, updateConfig, resetConfig, formatConfig } from "./config.js";
 import {
@@ -124,11 +140,68 @@ export function startTelegramBot() {
   const token = process.env.TELEGRAM_BOT_TOKEN;
   if (!token) { console.warn("⚠️  TELEGRAM_BOT_TOKEN not set"); return; }
 
+  vaultSecret();                       // fail fast if VAULT_SECRET is weak/missing
+  installGlobalHandlers();
+  startHealthServer();
+  scheduleBackups();
+
   const bot = new TelegramBot(token, { polling: true });
-  console.log("✅ Jerry Contract Interactor v3 is live");
+  console.log("✅ Jerry Contract Interactor v4 is live");
+  for (const id of (process.env.ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean)) {
+    // admin error alerts (best effort)
+    setAdminNotifier((m) => bot.sendMessage(id, m).catch(() => {}));
+  }
+
+  registerCommandMenu(bot, (process.env.ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
+
+  // ── Access gate + rate limit + error tracking around every handler ─────
+  const OPEN_CMDS = /start|stop|clear|help|plans|redeem|pay|trial|privacy|terms|mydata|deletedata|freemints|opensea|magiceden|etherscan|mint|mywallet|collect|submit/;
+  const gateText = () => `🔐 *Access required*\n\nUse one of:\n• /trial — free 3-day trial\n• /redeem CODE — redeem an access code\n• /pay — pay with ETH\n\n${formatPlans()}`;
+  const miniAppButton = () => {
+    const url = (process.env.MINI_APP_URL || "").trim();
+    return url
+      ? { text: "🔥 Open Live Free Mints", web_app: { url } }
+      : { text: "🔥 OpenSea Drops", url: "https://opensea.io/drops" };
+  };
+  const guard = (exempt, cb) => async (msg, extra) => {
+    const t0 = Date.now();
+    try {
+      const uid = String(msg.from?.id);
+      if (rateLimited(uid)) return;
+      if (!exempt && !hasAccess(uid)) return bot.sendMessage(msg.chat?.id ?? msg.message?.chat.id, gateText(), { parse_mode: "Markdown" });
+      await cb(msg, extra);
+    } catch (e) { recordError(); trackError(e, { handler: "command" }); }
+    finally { recordUpdate(Date.now() - t0); }
+  };
+  const _onText = bot.onText.bind(bot);
+  bot.onText = (re, cb) => _onText(re, guard(OPEN_CMDS.test(re.source), cb));
+  const _on = bot.on.bind(bot);
+  bot.on = (ev, cb) => {
+    if (ev === "callback_query") {
+      return _on(ev, async (q) => {
+        const t0 = Date.now();
+        try {
+          const uid = String(q.from.id);
+          if (rateLimited(uid)) return bot.answerCallbackQuery(q.id).catch(() => {});
+          if (!hasAccess(uid) && !/^(back_main)$/.test(q.data || "")) {
+            await bot.answerCallbackQuery(q.id, { text: "Access required — use /trial, /redeem or /pay", show_alert: true }).catch(() => {});
+            return;
+          }
+          await cb(q);
+        } catch (e) { recordError(); trackError(e, { handler: "callback" }); }
+        finally { recordUpdate(Date.now() - t0); }
+      });
+    }
+    if (ev === "message") {
+      return _on(ev, async (m) => { try { await cb(m); } catch (e) { recordError(); trackError(e, { handler: "message" }); } });
+    }
+    return _on(ev, cb);
+  };
 
   // Restore persisted trackers on startup
   restoreTrackers((chatId, msg) => {
+    const cfg = getConfig(String(chatId));
+    if (cfg?.paused) return;
     bot.sendMessage(chatId, msg, { parse_mode: "Markdown", disable_web_page_preview: false });
   });
 
@@ -136,8 +209,161 @@ export function startTelegramBot() {
   // ── COMMANDS ──────────────────────────────────────────────────────────
   // ──────────────────────────────────────────────────────────────────────
 
-  bot.onText(/\/start/, async (msg) => {
+  // ── Access / legal / AI / admin commands ──────────────────────────────
+  bot.onText(/^\/help/, (msg) => bot.sendMessage(msg.chat.id, helpText(isAdminAC(msg.from.id))));
+  bot.onText(/^\/stop(?:\s|$)/, (msg) => {
+    const uid = String(msg.from.id);
+    awaitInput.delete(uid);
+    updateConfig(uid, { paused: true });
+    return bot.sendMessage(msg.chat.id, "⏸ Jerry is paused. Alerts are muted.\nUse /start anytime to resume.");
+  });
+  bot.onText(/^\/clear(?:\s|$)/, (msg) => {
+    const uid = String(msg.from.id);
+    awaitInput.delete(uid);
+    return bot.sendMessage(msg.chat.id, "🧹 Conversation state cleared. Send /start for the dashboard or /help for commands.");
+  });
+  bot.onText(/^\/freemints/, async (msg) => {
+    await bot.sendChatAction(msg.chat.id, "typing");
+    const data = await getFreeMints();
+    return bot.sendMessage(msg.chat.id, formatFreeMintsText(data, 10), {
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: [
+          [miniAppButton()],
+          [{ text: "🌊 Browse OpenSea Drops", url: "https://opensea.io/drops" }],
+        ],
+      },
+    });
+  });
+  bot.onText(/^\/magiceden/, (msg) => {
+    return bot.sendMessage(msg.chat.id, "🪄 Magic Eden Marketplace\nExplore NFT drops and listings across chains.", {
+      reply_markup: {
+        inline_keyboard: [[{ text: "Open Magic Eden ↗", url: "https://magiceden.io/" }]],
+      },
+    });
+  });
+  bot.onText(/^\/etherscan(?:\s+(\S+))?/, (msg, match) => {
+    const target = (match?.[1] || "").trim();
+    let url = "https://etherscan.io/";
+    let label = "Open Etherscan ↗";
+    if (/^0x[a-fA-F0-9]{40}$/.test(target)) {
+      url = `https://etherscan.io/address/${target}`;
+      label = "View Address on Etherscan ↗";
+    } else if (/^0x[a-fA-F0-9]{64}$/.test(target)) {
+      url = `https://etherscan.io/tx/${target}`;
+      label = "View Transaction on Etherscan ↗";
+    }
+    return bot.sendMessage(msg.chat.id, target ? `🔎 Etherscan: ${target}` : "🔎 Etherscan Block Explorer", {
+      reply_markup: {
+        inline_keyboard: [[{ text: label, url }]],
+      },
+    });
+  });
+  bot.onText(/^\/mint(?:\s+([\s\S]+))?/, async (msg, match) => {
+    const raw = (match?.[1] || "").trim();
+    if (!raw) {
+      return bot.sendMessage(msg.chat.id, "Usage: /mint <url> [wallet]\nExample: /mint https://mint.fun/drop 0xABC...");
+    }
+    const parts = raw.split(/\s+/);
+    const url = parts[0];
+    const wallet = parts[1] && (isEVM(parts[1]) || isSol(parts[1])) ? parts[1] : null;
+    const analysis = analyzeMintUrl(url, wallet);
+    if (!analysis) {
+      return bot.sendMessage(msg.chat.id, "❌ Please provide a valid http(s) mint URL.\nExample: /mint https://mint.fun/drop 0xABC...");
+    }
+    const rows = [[{ text: `Open on ${analysis.platform} ↗`, url: analysis.url }]];
+    if (analysis.platform === "OpenSea" && analysis.contract) {
+      rows.push([{ text: "⚡ Load into OpenSea Mint", callback_data: `quick_os_${analysis.contract}` }]);
+    }
+    return bot.sendMessage(msg.chat.id, analysis.text, {
+      disable_web_page_preview: true,
+      reply_markup: { inline_keyboard: rows },
+    });
+  });
+  bot.onText(/^\/mywallet/, (msg) => {
+    const uid = String(msg.from.id);
+    const groupId = String(msg.chat.id);
+    const subs = getSubmissions(groupId);
+    const sub = subs.find(s => s.userId === uid);
+    const cfg = getConfig(uid);
+    const imported = getImportedWallets(uid);
+    const lines = ["💼 Your Wallets"];
+    if (sub) lines.push(`• Group submission: ${sub.address}`);
+    if (cfg.submittedWallet) lines.push(`• Saved wallet: ${cfg.submittedWallet}`);
+    if (imported.length) {
+      lines.push(`• Imported (${imported.length}):`);
+      for (const w of imported.slice(0, 5)) lines.push(`  - ${w.address}`);
+    }
+    if (lines.length === 1) {
+      lines.push("No wallet submitted yet.\nUse /collect 0xYourWalletHere or /submit 0xYourWalletHere.");
+    }
+    return bot.sendMessage(msg.chat.id, lines.join("\n"));
+  });
+  bot.onText(/^\/wallets(?:\s|$)/, async (msg) => {
     const userId = String(msg.from.id);
+    const chatId = msg.chat.id;
+    const groupId = String(chatId);
+    if (!isAdmin(userId)) return bot.sendMessage(chatId, "🔒 Admin only.");
+    const { text } = formatSubmissions(groupId);
+    return bot.sendMessage(chatId, text, { parse_mode: "Markdown", reply_markup: collectorKeyboard(groupId) });
+  });
+  bot.onText(/^\/trial/, async (msg) => {
+    const r = startTrial(String(msg.from.id)); trackEvent("trial", msg.from.id);
+    return bot.sendMessage(msg.chat.id, r.ok ? "✅ 3-day trial activated! Use /start." : `❌ ${r.reason}`);
+  });
+  bot.onText(/^\/plans/, (msg) => bot.sendMessage(msg.chat.id, `💳 *Plans*\n\n${formatPlans()}\n\nPay: /pay`, { parse_mode: "Markdown" }));
+  bot.onText(/^\/pay/, (msg) => {
+    const w = process.env.PAYMENT_WALLET_ADDRESS;
+    if (!w) return bot.sendMessage(msg.chat.id, "Payments are not configured yet.");
+    return bot.sendMessage(msg.chat.id, `💳 Send ETH (Ethereum mainnet) to:\n\`${w}\`\n\n${formatPlans()}\n\nThen: /verify 0xYourTxHash`, { parse_mode: "Markdown" });
+  });
+  bot.onText(/^\/verify(?:\s+(\S+))?/, guard(true, async (msg, m) => {
+    const r = await verifyPayment(String(msg.from.id), m?.[1]); trackEvent("payment_verify", msg.from.id);
+    return bot.sendMessage(msg.chat.id, r.ok ? `✅ ${PLANS[r.plan].label} activated!` : `❌ ${r.reason}`);
+  }));
+  bot.onText(/^\/redeem(?:\s+(\S+))?/, guard(true, async (msg, m) => {
+    const r = redeemCode(String(msg.from.id), m?.[1]); trackEvent("redeem", msg.from.id);
+    return bot.sendMessage(msg.chat.id, r.ok ? `✅ ${PLANS[r.plan].label} access activated!` : `❌ ${r.reason}`);
+  }));
+  bot.onText(/^\/gencode(?:\s+(\w+))?/, guard(true, async (msg, m) => {
+    if (!isAdminAC(msg.from.id)) return;
+    const plan = (m?.[1] || "basic").toLowerCase();
+    if (!PLANS[plan]) return bot.sendMessage(msg.chat.id, `Plans: ${Object.keys(PLANS).join(", ")}`);
+    return bot.sendMessage(msg.chat.id, `🎟 Code: \`${generateCode(plan, String(msg.from.id))}\` (${plan})`, { parse_mode: "Markdown" });
+  }));
+  bot.onText(/^\/privacy/, (msg) => bot.sendMessage(msg.chat.id, PRIVACY_TEXT, { parse_mode: "Markdown" }));
+  bot.onText(/^\/terms/, (msg) => bot.sendMessage(msg.chat.id, TERMS_TEXT, { parse_mode: "Markdown" }));
+  bot.onText(/^\/mydata/, (msg) => {
+    const d = describeUserData(String(msg.from.id)); const a = accessInfo(String(msg.from.id));
+    return bot.sendMessage(msg.chat.id, `🗂 *Data we hold about you*\n${Object.entries(d).map(([k, v]) => `• ${k}: ${v}`).join("\n") || "• (nothing yet)"}\n${a ? `• access: ${a.plan}` : ""}`, { parse_mode: "Markdown" });
+  });
+  bot.onText(/^\/deletedata(?:\s+(\S+))?/, guard(true, async (msg, m) => {
+    const uid = String(msg.from.id);
+    if (m?.[1] !== "CONFIRM") return bot.sendMessage(msg.chat.id, "⚠️ This permanently deletes ALL your Jerry data (settings, wallets, trackers, access).\nSend `/deletedata CONFIRM` to proceed.", { parse_mode: "Markdown" });
+    for (const t of getUserTrackers(uid)) { try { stopTracking(uid, t.address, t.chain); } catch {} }
+    try { stopAllTasks(uid); } catch {}
+    const files = eraseUser(uid); trackEvent("account_deleted");
+    return bot.sendMessage(msg.chat.id, `🗑 Done. Removed your data from ${files.length} store(s). Backups rotate out within ~14 days.`);
+  }));
+  bot.onText(/^\/ask(?:\s+([\s\S]+))?/, async (msg, m) => {
+    await bot.sendChatAction(msg.chat.id, "typing");
+    const r = await askAI(String(msg.from.id), m?.[1] || ""); trackEvent("ai_ask", msg.from.id);
+    return bot.sendMessage(msg.chat.id, r.text);
+  });
+  bot.onText(/^\/stats/, (msg) => {
+    if (!isAdminAC(msg.from.id)) return;
+    return bot.sendMessage(msg.chat.id, "```\n" + JSON.stringify(analyticsSummary(7), null, 1) + "\n```", { parse_mode: "Markdown" });
+  });
+
+  bot.onText(/\/start/, async (msg) => {
+    trackEvent("start", msg.from.id);
+    const userId = String(msg.from.id);
+    updateConfig(userId, { paused: false });
+    // New users (or anyone without access yet) get the full command guide first
+    if (isFirstVisit(userId) || !hasAccess(userId)) {
+      await bot.sendMessage(msg.chat.id, `👋 Welcome to Jerry!\n\n${helpText(isAdminAC(userId))}`);
+      if (!hasAccess(userId)) return bot.sendMessage(msg.chat.id, gateText(), { parse_mode: "Markdown" });
+    }
     const cfg    = getConfig(userId);
     await bot.sendMessage(msg.chat.id, formatConfig(cfg), {
       parse_mode: "Markdown", reply_markup: mainKeyboard(cfg),
@@ -161,10 +387,39 @@ export function startTelegramBot() {
 
   bot.onText(/\/opensea(.*)/, async (msg, match) => {
     const userId = String(msg.from.id);
-    const parts  = match[1].trim().split(/\s+/);
-    const ca = parts[0]; const qty = parseInt(parts[1]) || 1;
+    const raw    = (match?.[1] || "").trim();
+    if (!raw) {
+      return bot.sendMessage(msg.chat.id,
+        "🌊 OpenSea Hub\nOpen OpenSea or load a mint directly with:\n/opensea <0xContractOrUrl> [qty]",
+        {
+          reply_markup: {
+            inline_keyboard: [
+              [miniAppButton()],
+              [
+                { text: "Open OpenSea ↗", url: "https://opensea.io/" },
+                { text: "OpenSea Drops ↗", url: "https://opensea.io/drops" },
+              ],
+            ],
+          },
+        });
+    }
+    if (!hasAccess(userId)) return bot.sendMessage(msg.chat.id, gateText(), { parse_mode: "Markdown" });
+    const parts = raw.split(/\s+/);
+    const first = parts[0];
+    const qty   = parseInt(parts[1]) || 1;
+    const caMatch = first.match(/0x[a-fA-F0-9]{40}/);
+    if (!caMatch && /^https?:\/\//i.test(first)) {
+      const analysis = analyzeMintUrl(first);
+      if (analysis) {
+        return bot.sendMessage(msg.chat.id, analysis.text, {
+          disable_web_page_preview: true,
+          reply_markup: { inline_keyboard: [[{ text: "Open on OpenSea ↗", url: analysis.url }], [miniAppButton()]] },
+        });
+      }
+    }
+    const ca = caMatch ? caMatch[0] : first;
     if (!ca || !isEVM(ca)) {
-      return bot.sendMessage(msg.chat.id, `Usage: \`/opensea <ca> [qty]\``, { parse_mode: "Markdown" });
+      return bot.sendMessage(msg.chat.id, `Usage: \`/opensea <ca_or_url> [qty]\``, { parse_mode: "Markdown" });
     }
     await bot.sendChatAction(msg.chat.id, "typing");
     const mintCfg = await buildOpenSeaMint(ca, qty);
@@ -176,10 +431,18 @@ export function startTelegramBot() {
 
   bot.onText(/\/export/, async (msg) => {
     const userId = String(msg.from.id);
-    const cfg    = getConfig(userId);
-    const text   = exportGroupText(userId, cfg.walletGroup);
-    if (!text) return bot.sendMessage(msg.chat.id, "No wallets to export.");
-    await bot.sendDocument(msg.chat.id, Buffer.from(text), {},
+    const chatId = msg.chat.id;
+    const groupId = String(chatId);
+    const subs = getSubmissions(groupId);
+    if (isAdmin(userId) && subs.length > 0) {
+      const csv = exportCSV(groupId);
+      return bot.sendDocument(chatId, Buffer.from(csv), {},
+        { filename: `collected-wallets-${Date.now()}.csv`, contentType: "text/csv" });
+    }
+    const cfg  = getConfig(userId);
+    const text = exportGroupText(userId, cfg.walletGroup);
+    if (!text) return bot.sendMessage(chatId, "No wallets to export.");
+    await bot.sendDocument(chatId, Buffer.from(text), {},
       { filename: `wallets-${Date.now()}.txt`, contentType: "text/plain" });
   });
 
@@ -283,11 +546,30 @@ export function startTelegramBot() {
 
   // ── Group collector commands ───────────────────────────────────────────
   bot.onText(/\/collect(.*)/, async (msg, match) => {
-    const userId  = String(msg.from.id);
-    const chatId  = msg.chat.id;
-    const groupId = String(chatId);
-    const label   = match[1].trim() || "Wallet Collection";
-    if (!isAdmin(userId)) return bot.sendMessage(chatId, "🔒 Admin only.");
+    const userId   = String(msg.from.id);
+    const username = msg.from.username || msg.from.first_name || userId;
+    const chatId   = msg.chat.id;
+    const groupId  = String(chatId);
+    const arg      = (match?.[1] || "").trim();
+
+    // Image 3 behavior: /collect 0xYourWalletHere submits the user's wallet
+    if (arg && (isEVM(arg) || isSol(arg))) {
+      if (isSessionOpen(groupId)) {
+        const result = submitWallet(groupId, userId, username, arg);
+        const msgs = {
+          ok:      `✅ *Wallet submitted!*\n👤 @${username}\n💼 \`${arg}\``,
+          updated: `🔄 *Wallet updated!*\n👤 @${username}\n💼 \`${arg}\``,
+          invalid: `❌ Invalid address. Send a valid EVM (0x...) or Solana address.`,
+          closed:  `⏸ No active collection session.`,
+        };
+        return bot.sendMessage(chatId, msgs[result] || `❌ ${result}`, { parse_mode: "Markdown" });
+      }
+      updateConfig(userId, { submittedWallet: arg });
+      return bot.sendMessage(chatId, `✅ *Wallet saved!*\n💼 \`${arg}\`\n\nView anytime with /mywallet.`, { parse_mode: "Markdown" });
+    }
+
+    const label = arg || "Wallet Collection";
+    if (!isAdmin(userId)) return bot.sendMessage(chatId, "Usage: `/collect 0xYourWalletHere`\n_(Admins can run `/collect [label]` to open a group session.)_", { parse_mode: "Markdown" });
     if (isSessionOpen(groupId)) return bot.sendMessage(chatId, `⚠️ Session already open. Use /stopcollect first.`);
     openSession(groupId, userId, label, "both");
     await bot.sendMessage(chatId,
@@ -340,17 +622,38 @@ export function startTelegramBot() {
     const userId  = String(msg.from.id);
     const chatId  = msg.chat.id;
     const pending = awaitInput.get(userId);
-    if (!pending) return;
+    if (!pending) {
+      // Auto-detect mint links dropped in chat (matches Image 3)
+      const mintUrl = extractMintUrl(msg.text);
+      if (mintUrl && !getConfig(userId).paused) {
+        const analysis = analyzeMintUrl(mintUrl);
+        if (analysis) {
+          const rows = [[{ text: `Open on ${analysis.platform} ↗`, url: analysis.url }]];
+          if (analysis.platform === "OpenSea" && analysis.contract) {
+            rows.push([{ text: "⚡ Load into OpenSea Mint", callback_data: `quick_os_${analysis.contract}` }]);
+          }
+          await bot.sendMessage(chatId, analysis.text, {
+            disable_web_page_preview: true,
+            reply_markup: { inline_keyboard: rows },
+          });
+        }
+      }
+      return;
+    }
 
     const text = msg.text.trim();
     awaitInput.delete(userId);
+    // Secrets must not linger in chat history
+    if (pending.field === "import_privkey" || pending.field === "import_seed") {
+      bot.deleteMessage(chatId, msg.message_id).catch(() => {});
+    }
 
     // ── Private key input ────────────────────────────────────────────────
     if (pending.field === "import_privkey") {
       if (!isDM(msg)) return bot.sendMessage(chatId, "🔒 Please use DM to import private keys.");
       const key = normaliseKey(text);
       if (!isValidPrivateKey(key)) return bot.sendMessage(chatId, "❌ Invalid private key. Try again.");
-      const result = saveImportedWallet(userId, key, "privatekey", "jerry");
+      const result = saveImportedWallet(userId, key, "privatekey", vaultPin(userId));
       if (result.alreadyExists) {
         return bot.sendMessage(chatId, `ℹ️ Wallet already saved:\n\`${result.address}\``, { parse_mode: "Markdown" });
       }
@@ -370,7 +673,7 @@ export function startTelegramBot() {
 
       await bot.sendChatAction(chatId, "typing");
       const count   = pending.extra?.accountCount || 3;
-      const saved   = saveMnemonicWallets(userId, text, count, "jerry");
+      const saved   = saveMnemonicWallets(userId, text, count, vaultPin(userId));
       const newOnes = saved.filter(s => !s.alreadyExists);
 
       const lines = saved.map((s, i) => {
@@ -472,6 +775,17 @@ export function startTelegramBot() {
 
     // ── Navigation ─────────────────────────────────────────────────────
     if (data === "back_main") return backToMain();
+    if (data.startsWith("quick_os_")) {
+      const ca = data.replace("quick_os_", "");
+      if (isEVM(ca)) {
+        const mintCfg = await buildOpenSeaMint(ca, 1);
+        updateConfig(userId, mintCfg);
+        return bot.sendMessage(chatId,
+          `✅ *OpenSea configured!*\n📋 CA: \`${ca}\`\n🧁 Qty: 1\n💸 Payable: ${mintCfg.payable} ETH`,
+          { parse_mode: "Markdown", reply_markup: mainKeyboard(getConfig(userId)) });
+      }
+      return;
+    }
     if (data === "set_chain") return edit("⚙️ *Select Chain:*", chainKeyboard);
     if (data === "set_rpc")   return edit("🔗 *Select RPC:*", rpcKeyboard);
 
@@ -651,24 +965,40 @@ export function startTelegramBot() {
     if (data === "fire_cancel") return bot.sendMessage(chatId, "✋ Cancelled.", { reply_markup: mainKeyboard(cfg) });
     if (data === "fire_confirm") {
       const count   = Math.min(cfg.walletsToUse, cfg.spamTxs);
-      const taskId  = Math.random().toString(16).slice(2,10).toUpperCase();
-      const task    = createTask(userId, { ...cfg, triggerType: cfg.triggerType || "instant" });
+      trackEvent("fire_confirm", userId);
 
+      // Safety: real broadcasting is OFF unless LIVE_TX_ENABLED=true
+      if (process.env.LIVE_TX_ENABLED !== "true") {
+        return bot.sendMessage(chatId,
+          `🧪 *DRY RUN — no transactions were sent.*\n\nWould fire ${count} tx on ${cfg.chain} to \`${cfg.ca || "—"}\`.\nThe operator must set LIVE_TX_ENABLED=true to broadcast for real.`,
+          { parse_mode: "Markdown", reply_markup: backKeyboard });
+      }
+      if (!cfg.ca) return bot.sendMessage(chatId, "❌ Set a contract address first.", { reply_markup: backKeyboard });
+
+      // Spend limits
+      let perTx; try { perTx = parseEther(String(cfg.payable || "0")); } catch { return bot.sendMessage(chatId, "❌ Invalid payable amount."); }
+      const total = perTx * BigInt(count);
+      const chk = checkSpend(userId, total, perTx);
+      if (!chk.ok) return bot.sendMessage(chatId, `🛑 ${chk.reason}`, { reply_markup: backKeyboard });
+
+      const provider = getProvider(cfg.chain);
+      let signers = [];
+      try {
+        const imported = getImportedWallets(userId).length;
+        signers = imported
+          ? Array.from({ length: Math.min(count, imported) }, (_, i) => getImportedWalletSigner(userId, i, undefined, provider))
+          : getMultipleSigners(userId, "main", count, undefined, provider);
+      } catch (e) { trackError(e, { step: "signers" }); }
+      if (!signers.length) return bot.sendMessage(chatId, "❌ No wallets found. Import or generate one first.", { reply_markup: backKeyboard });
+
+      const task = createTask(userId, { ...cfg, triggerType: cfg.triggerType || "instant" });
       const statusMsg = await bot.sendMessage(chatId,
-        formatTxStatus({ taskId: task.id, ca: cfg.ca, chain: cfg.chain, success: 0, failed: 0, pending: count, fired: false }),
+        formatTxStatus({ taskId: task.id, ca: cfg.ca, chain: cfg.chain, success: 0, failed: 0, pending: signers.length, fired: false }),
         { parse_mode: "Markdown" });
-
-      setTimeout(async () => {
-        try {
-          await bot.editMessageText(
-            formatTxStatus({ taskId: task.id, ca: cfg.ca, chain: cfg.chain, success: count, failed: 0, pending: 0, fired: true }),
-            { chat_id: chatId, message_id: statusMsg.message_id, parse_mode: "Markdown" }
-          );
-        } catch {}
-        await bot.sendMessage(chatId,
-          `🚀 *${count} broadcast, 0 skipped.*\n🔗 [Track confirmations →](https://etherscan.io)`,
-          { parse_mode: "Markdown", disable_web_page_preview: false, reply_markup: backKeyboard });
-      }, 1800);
+      const res = await fireTransactions({ signers, cfg, onUpdate: (st) =>
+        bot.editMessageText(formatTxStatus({ ...st, taskId: task.id }), { chat_id: chatId, message_id: statusMsg.message_id, parse_mode: "Markdown" }).catch(() => {}) });
+      recordSpend(userId, perTx * BigInt(res.success));
+      return bot.sendMessage(chatId, `🚀 Done: ${res.success} succeeded, ${res.failed} failed.`, { reply_markup: backKeyboard });
     }
 
     // ── Templates ────────────────────────────────────────────────────────
@@ -736,6 +1066,6 @@ export function startTelegramBot() {
     if (data.startsWith("col_start_")) { const g = data.replace("col_start_",""); openSession(g, userId, "Wallet Collection", "both"); return edit(`🟢 *Collection Open!*\n\nMembers submit:\n\`/submit 0xAddress\``, collectorKeyboard(g)); }
   });
 
-  bot.on("polling_error", err => console.error("Polling error:", err.message));
+  bot.on("polling_error", err => { recordError(); log("error", `Polling error: ${err.message}`); });
   return bot;
 }
