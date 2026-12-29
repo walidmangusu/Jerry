@@ -1,0 +1,8 @@
+# Automatic HTTPS (Let's Encrypt) + HTTP→HTTPS redirect. Replace the domain.
+YOUR-DOMAIN.com {
+	encode zstd gzip
+	reverse_proxy localhost:3001
+}
+www.YOUR-DOMAIN.com {
+	redir https://YOUR-DOMAIN.com{uri} permanent
+}

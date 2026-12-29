@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Privacy Policy — Jerry Bot</title><meta name="description" content="How Jerry collects, uses and deletes your data." /><meta name="robots" content="index, follow" />
+<link rel="icon" type="image/svg+xml" href="/favicon.svg" /><link rel="canonical" href="https://YOUR-DOMAIN.com/privacy" />
+<style>:root{--bg:#fff;--fg:#14181f;--ac:#007a45}@media(prefers-color-scheme:dark){:root{--bg:#0a0d12;--fg:#e8edf3;--ac:#00ff88}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.65 system-ui,sans-serif}main{max-width:720px;margin:0 auto;padding:24px 16px 64px}
+a{color:var(--ac)}h1{font-size:1.8rem}h2{margin-top:2rem;font-size:1.15rem}.skip{position:absolute;left:-999px}.skip:focus{left:8px}</style></head>
+<body><a class="skip" href="#m">Skip to content</a><main id="m"><p><a href="/">← Back to Jerry</a></p><h1>Privacy Policy</h1><p>Last updated: 28 December 2026. This policy covers the Jerry website/API and the Jerry Telegram bot.</p>
+<h2>Data we collect</h2><ul><li><b>Account (website):</b> name, email, phone, wallet address, password (stored only as a bcrypt hash), role, login timestamps.</li><li><b>Bot:</b> Telegram user ID, settings, wallet addresses you track or submit, tasks. If you import a wallet, its key is stored encrypted (AES-256-GCM).</li><li><b>Technical:</b> request logs (time, path, status) for security and debugging. No message bodies or tokens are logged.</li></ul>
+<h2>Cookies &amp; storage</h2><p>We use no tracking or advertising cookies. Your browser's local storage keeps a sign-in token and your notice preference — both essential.</p>
+<h2>Why we use it</h2><p>To run your account, verify your email, provide bot features and keep the service secure. We do not sell your data.</p>
+<h2>Sharing</h2><p>Email delivery provider (verification codes), block-explorer/RPC providers (addresses you ask us to track) and Anthropic (questions you send to /ask). Nothing else.</p>
+<h2>Retention &amp; deletion</h2><p>Kept until you delete it. Website: <code>DELETE /api/auth/account</code> (with your password). Bot: <code>/deletedata CONFIRM</code>. Backups rotate out within about 14 days. You can export your data with <code>GET /api/auth/export</code> or <code>/mydata</code>.</p>
+<h2>Security</h2><p>Hashed passwords and OTPs, short-lived revocable tokens, rate limiting, TLS in production. No system is perfectly secure; never import keys you cannot afford to lose.</p>
+<h2>Contact</h2><p>Reach the operator via the TMM community channels (add your contact email here before launch).</p></main></body></html>
