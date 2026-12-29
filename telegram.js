@@ -32,6 +32,7 @@ import {
 import { getMultipleSigners } from "./walletGroup.js";
 import { helpText, registerCommandMenu, isFirstVisit } from "./commands.js";
 import { getFreeMints, formatFreeMintsText, extractMintUrl, analyzeMintUrl } from "./ops/freeMints.js";
+import { extractAddress, isSlugOnlyOpenSeaLink, parseQty } from "./mintSetup.js";
 
 import { getConfig, updateConfig, resetConfig, formatConfig } from "./config.js";
 import {
@@ -42,10 +43,10 @@ import {
   mainKeyboard, chainKeyboard, rpcKeyboard, fireTxKeyboard,
   triggerTypeKeyboard, tasksKeyboard, taskInfoKeyboard,
   walletGroupKeyboard, walletManagerKeyboard, myWalletsKeyboard,
-  myWalletInfoKeyboard, fundsKeyboard, backKeyboard,
+  myWalletInfoKeyboard, fundsKeyboard, backKeyboard, openseaQtyKeyboard,
 } from "./keyboards.js";
 import {
-  generateFeeChart, fireTransactions, buildOpenSeaMint,
+  generateFeeChart, fireTransactions, buildOpenSeaMint, prepareTurbo, fireTurbo,
   formatTxStatus, getProvider,
 } from "./txEngine.js";
 import {
@@ -385,6 +386,37 @@ export function startTelegramBot() {
     await bot.sendMessage(msg.chat.id, chart, { parse_mode: "Markdown", reply_markup: backKeyboard });
   });
 
+  // ── OpenSea / CA mint setup (shared by /opensea and the dashboard button) ──
+  const recipientFor = (userId, cfg) =>
+    cfg.mintRecipient || getImportedWallets(userId)[0]?.address || getWalletGroup(userId, cfg.walletGroup)[0]?.address || null;
+
+  async function runMintSetup(chatId, userId, text, qty = 1) {
+    if (isSlugOnlyOpenSeaLink(text)) {
+      return bot.sendMessage(chatId, "ℹ️ That OpenSea link only has the collection *name*, not the contract address.\nOpen the collection → *Details* → copy the *Contract Address* and send it here.", { parse_mode: "Markdown" });
+    }
+    const ca = extractAddress(text);
+    if (!ca) return bot.sendMessage(chatId, "❌ I couldn't find a contract address (0x…). Send the CA or an OpenSea item link containing it.");
+    await bot.sendChatAction(chatId, "typing");
+    const cfg0 = getConfig(userId);
+    const r = await buildOpenSeaMint(ca, qty, { chain: cfg0.chain === "ETH-FLASHBOT" ? "ETH" : cfg0.chain, recipient: recipientFor(userId, cfg0) });
+    const { name, warnings = [], mintFn, ...patch } = r;
+    if (mintFn) updateConfig(userId, { ...patch, ca, module: "OpenSea" });
+    else updateConfig(userId, { ca, module: "OpenSea" });
+    trackEvent("opensea_setup", userId);
+    const lines = [
+      `✅ *Mint setup ready*`,
+      `📋 CA: \`${ca}\``,
+      name ? `🏷 Collection: ${String(name).replace(/[_*`\[]/g, "\\$&")}` : null,
+      `🔧 Detected function: ${mintFn ? `\`${mintFn}\`` : "none"}`,
+      `🧁 Quantity: ${qty}`,
+      `💸 Payable: ${r.payable} ETH`,
+      ...warnings.map(w => `⚠️ ${w}`),
+      "", "_Auto-detected from contract bytecode — verify on the block explorer before firing._",
+      "Pick a quantity, then 🚀 Fire Tx (add wallets via 💼 My Wallets first).",
+    ].filter(x => x !== null).join("\n");
+    return bot.sendMessage(chatId, lines, { parse_mode: "Markdown", reply_markup: openseaQtyKeyboard(qty) });
+  }
+
   bot.onText(/\/opensea(.*)/, async (msg, match) => {
     const userId = String(msg.from.id);
     const raw    = (match?.[1] || "").trim();
@@ -406,9 +438,8 @@ export function startTelegramBot() {
     if (!hasAccess(userId)) return bot.sendMessage(msg.chat.id, gateText(), { parse_mode: "Markdown" });
     const parts = raw.split(/\s+/);
     const first = parts[0];
-    const qty   = parseInt(parts[1]) || 1;
-    const caMatch = first.match(/0x[a-fA-F0-9]{40}/);
-    if (!caMatch && /^https?:\/\//i.test(first)) {
+    const qty   = parseQty(parts[1]);
+    if (!extractAddress(first) && !isSlugOnlyOpenSeaLink(first) && /^https?:\/\//i.test(first)) {
       const analysis = analyzeMintUrl(first);
       if (analysis) {
         return bot.sendMessage(msg.chat.id, analysis.text, {
@@ -417,16 +448,7 @@ export function startTelegramBot() {
         });
       }
     }
-    const ca = caMatch ? caMatch[0] : first;
-    if (!ca || !isEVM(ca)) {
-      return bot.sendMessage(msg.chat.id, `Usage: \`/opensea <ca_or_url> [qty]\``, { parse_mode: "Markdown" });
-    }
-    await bot.sendChatAction(msg.chat.id, "typing");
-    const mintCfg = await buildOpenSeaMint(ca, qty);
-    updateConfig(userId, mintCfg);
-    await bot.sendMessage(msg.chat.id,
-      `✅ *OpenSea configured!*\n📋 CA: \`${ca}\`\n🧁 Qty: ${qty}\n💸 Payable: ${mintCfg.payable} ETH`,
-      { parse_mode: "Markdown", reply_markup: mainKeyboard(getConfig(userId)) });
+    return runMintSetup(msg.chat.id, userId, first, qty);
   });
 
   bot.onText(/\/export/, async (msg) => {
@@ -648,6 +670,12 @@ export function startTelegramBot() {
       bot.deleteMessage(chatId, msg.message_id).catch(() => {});
     }
 
+    if (pending.field === "opensea_ca") {
+      const ok = extractAddress(text) && !isSlugOnlyOpenSeaLink(text);
+      if (!ok) awaitInput.set(userId, pending);
+      return runMintSetup(chatId, userId, text, 1);
+    }
+
     // ── Private key input ────────────────────────────────────────────────
     if (pending.field === "import_privkey") {
       if (!isDM(msg)) return bot.sendMessage(chatId, "🔒 Please use DM to import private keys.");
@@ -777,14 +805,7 @@ export function startTelegramBot() {
     if (data === "back_main") return backToMain();
     if (data.startsWith("quick_os_")) {
       const ca = data.replace("quick_os_", "");
-      if (isEVM(ca)) {
-        const mintCfg = await buildOpenSeaMint(ca, 1);
-        updateConfig(userId, mintCfg);
-        return bot.sendMessage(chatId,
-          `✅ *OpenSea configured!*\n📋 CA: \`${ca}\`\n🧁 Qty: 1\n💸 Payable: ${mintCfg.payable} ETH`,
-          { parse_mode: "Markdown", reply_markup: mainKeyboard(getConfig(userId)) });
-      }
-      return;
+      return runMintSetup(chatId, userId, ca, 1);
     }
     if (data === "set_chain") return edit("⚙️ *Select Chain:*", chainKeyboard);
     if (data === "set_rpc")   return edit("🔗 *Select RPC:*", rpcKeyboard);
@@ -792,8 +813,9 @@ export function startTelegramBot() {
     if (data.startsWith("chain_")) { updateConfig(userId, { chain: data.replace("chain_","") }); return backToMain(); }
     if (data.startsWith("rpc_"))   { updateConfig(userId, { rpc:   data.replace("rpc_","")   }); return backToMain(); }
 
-    if (data === "toggle_auto") { updateConfig(userId, { autoTrigger: !cfg.autoTrigger }); return backToMain(); }
-    if (data === "toggle_fb")   { updateConfig(userId, { fbRetries:   !cfg.fbRetries   }); return backToMain(); }
+    if (data === "toggle_auto")  { updateConfig(userId, { autoTrigger: !cfg.autoTrigger }); return backToMain(); }
+    if (data === "toggle_fb")    { updateConfig(userId, { fbRetries:   !cfg.fbRetries   }); return backToMain(); }
+    if (data === "toggle_turbo") { updateConfig(userId, { turbo: cfg.turbo === false }); return backToMain(); }
 
     // ── Trigger type ────────────────────────────────────────────────────
     if (data === "set_trigger_type") return edit("🕐 *Select Trigger Type:*", triggerTypeKeyboard);
@@ -839,6 +861,15 @@ export function startTelegramBot() {
     if (data === "share_config") {
       return edit(buildShareConfig(cfg),
         { inline_keyboard: [[{ text: "← Back", callback_data: "back_main" }]] });
+    }
+
+    if (data === "opensea_setup") {
+      awaitInput.set(userId, { field: "opensea_ca", extra: null });
+      return bot.sendMessage(chatId, "🌊 *OpenSea Mint Setup*\n\nSend the NFT *contract address (CA)* or an OpenSea item link that contains it.\nI'll detect the mint function and price for you.", { parse_mode: "Markdown", reply_markup: backKeyboard });
+    }
+    if (data.startsWith("opensea_qty_")) {
+      if (!cfg.ca) return bot.sendMessage(chatId, "Set a CA first (🌊 OpenSea Mint Setup).");
+      return runMintSetup(chatId, userId, cfg.ca, parseQty(data.replace("opensea_qty_", "")));
     }
 
     // ── Prompt inputs ───────────────────────────────────────────────────
@@ -995,8 +1026,20 @@ export function startTelegramBot() {
       const statusMsg = await bot.sendMessage(chatId,
         formatTxStatus({ taskId: task.id, ca: cfg.ca, chain: cfg.chain, success: 0, failed: 0, pending: signers.length, fired: false }),
         { parse_mode: "Markdown" });
-      const res = await fireTransactions({ signers, cfg, onUpdate: (st) =>
-        bot.editMessageText(formatTxStatus({ ...st, taskId: task.id }), { chat_id: chatId, message_id: statusMsg.message_id, parse_mode: "Markdown" }).catch(() => {}) });
+      const onUpdate = (st) =>
+        bot.editMessageText(formatTxStatus({ ...st, taskId: task.id }), { chat_id: chatId, message_id: statusMsg.message_id, parse_mode: "Markdown" }).catch(() => {});
+      let res;
+      if (cfg.turbo !== false) {
+        let prepared;
+        try { prepared = await prepareTurbo({ signers, cfg }); }
+        catch (e) { trackError(e, { step: "prepareTurbo" }); return bot.sendMessage(chatId, `❌ Turbo prepare failed: ${e.message}`, { reply_markup: backKeyboard }); }
+        const sim = prepared.txs.filter(t => t.simulated !== "ok").length;
+        await bot.sendMessage(chatId, `⚡ *Turbo armed* — ${prepared.txs.length} tx pre-signed · ${prepared.urls.length} RPCs (best ${Math.round(prepared.rtts[0].rtt)}ms)${sim ? `\n⚠️ ${sim} simulation(s) reverted (mint may not be open yet)` : ""}`, { parse_mode: "Markdown" });
+        res = await fireTurbo({ prepared, cfg, onUpdate });
+        if (res.firstAckMs !== null) await bot.sendMessage(chatId, `⚡ First broadcast ack in *${res.firstAckMs} ms*`, { parse_mode: "Markdown" });
+      } else {
+        res = await fireTransactions({ signers, cfg, onUpdate });
+      }
       recordSpend(userId, perTx * BigInt(res.success));
       return bot.sendMessage(chatId, `🚀 Done: ${res.success} succeeded, ${res.failed} failed.`, { reply_markup: backKeyboard });
     }

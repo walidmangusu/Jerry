@@ -60,11 +60,15 @@ export function mainKeyboard(cfg) {
       ],
       [
         { text: `🔄 FB Retries : ${fbIcon}`,              callback_data: "toggle_fb"         },
+        { text: `⚡ Turbo : ${cfg.turbo === false ? "Off" : "On"}`, callback_data: "toggle_turbo" },
       ],
       [
         { text: `${atIcon} Auto Trigger`,                  callback_data: "toggle_auto"       },
         { text: `Trigger Type : ${ttype}`,                callback_data: "set_trigger_type"  },
         { text: `📋 Tasks`,                               callback_data: "view_tasks"        },
+      ],
+      [
+        { text: `🌊 OpenSea Mint Setup (via CA)`,          callback_data: "opensea_setup"     },
       ],
       [
         { text: `📤 Share Config`,                        callback_data: "share_config"      },
@@ -252,6 +256,15 @@ export function trackKeyboard(txHash, chain) {
     inline_keyboard: [
       [{ text: "🔍 Track Confirmations →", url: (explorers[chain] || explorers.ETH) + txHash }],
       [{ text: "← Back",                   callback_data: "back_main" }],
+    ],
+  };
+}
+
+export function openseaQtyKeyboard(current = 1) {
+  return {
+    inline_keyboard: [
+      [1, 2, 3, 5, 10].map(n => ({ text: `${n === current ? "✅ " : ""}×${n}`, callback_data: `opensea_qty_${n}` })),
+      [{ text: "🚀 Fire Tx", callback_data: "fire_tx" }, { text: "← Dashboard", callback_data: "back_main" }],
     ],
   };
 }

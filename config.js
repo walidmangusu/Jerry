@@ -33,6 +33,7 @@ export const DEFAULT_CONFIG = {
 
   // ── Auto trigger ──────────────────────────────────────────────────────
   autoTrigger:  false,
+  turbo:        true,    // ⚡ pre-signed, parallel-broadcast minter
 
   // ── Wallets ───────────────────────────────────────────────────────────
   walletGroup:   "main",
@@ -87,6 +88,7 @@ export function formatConfig(cfg) {
   const ca       = cfg.ca     ? `\`${cfg.ca.slice(0,8)}...${cfg.ca.slice(-4)}\`` : "❌ Not set";
   const params   = cfg.params ? `\`${cfg.params.slice(0,10)}...\``                : "❌ Not set";
   const atIcon   = cfg.autoTrigger ? "✅" : "❌";
+  const turboIcon = cfg.turbo === false ? "❌" : "✅";
   const fbIcon   = cfg.fbRetries   ? "✅" : "❌";
 
   return (
@@ -101,6 +103,7 @@ export function formatConfig(cfg) {
     `• Gas Limit: ${cfg.gasLimit}\n` +
     `• Auto Trigger: ${atIcon}\n` +
     `• Spam: ${cfg.spamTxs} txs · ${cfg.delayMs}ms delay\n` +
-    `• FB Retries: ${fbIcon}`
+    `• FB Retries: ${fbIcon}\n` +
+    `• ⚡ Turbo: ${cfg.turbo === false ? "❌" : "✅"}`
   );
 }
